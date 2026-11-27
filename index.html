@@ -1,6 +1,21 @@
 <!DOCTYPE html>
 <html lang="en">
   <head>
+    <script>
+  window.addEventListener('error', function (e) {
+    document.body.innerHTML =
+      '<pre style="color:#ff6b6b;background:#090d16;padding:16px;white-space:pre-wrap;font-size:13px;">' +
+      'RUNTIME ERROR:\n' + (e.error?.stack || e.message) +
+      '</pre>';
+  });
+  window.addEventListener('unhandledrejection', function (e) {
+    document.body.innerHTML =
+      '<pre style="color:#ff6b6b;background:#090d16;padding:16px;white-space:pre-wrap;font-size:13px;">' +
+      'PROMISE ERROR:\n' + (e.reason?.stack || e.reason) +
+      '</pre>';
+  });
+</script>
+
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>PulseDrop — Organic Follow-for-Follow Hub</title>
