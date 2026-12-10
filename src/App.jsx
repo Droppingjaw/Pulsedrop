@@ -24,6 +24,11 @@ const PLATFORMS = ['All', 'X', 'FB', 'IG', 'TikTok', 'YouTube'];
 const POST_PLATFORMS = ['X', 'FB', 'IG', 'TikTok', 'YouTube'];
 const URL_REGEX = /(https?:\/\/|www\.|[a-zA-Z0-9-]+\.(com|net|org|io|co|me|ly|gg|ng|xyz|app|link|tv|to)\b)/i;
 
+// Flexible Timing Rules
+const POST_MAX_AGE_MS = 20 * 60 * 60 * 1000; // Old posts clear from feed after 20 hours
+const POST_COOLDOWN_MS = 8 * 60 * 60 * 1000; // Users can make a new post every 8 hours
+const ENGAGEMENT_COOLDOWN_MS = 5 * 60 * 1000; // 5-minute cooldown between engagements on others' posts
+
 function formatDuration(ms) {
   if (ms <= 0) return '0s';
   const totalSeconds = Math.floor(ms / 1000);
@@ -72,6 +77,7 @@ export default function App() {
   const [interactions, setInteractions] = useState([]);
   const [bookmarkedIds, setBookmarkedIds] = useState(new Set());
   const [loadingFeed, setLoadingFeed] = useState(false);
+  const [lastEngagementAt, setLastEngagementAt] = useState(0);
 
   // New Post Form State
   const [postPlatform, setPostPlatform] = useState('X');
@@ -95,7 +101,7 @@ export default function App() {
     }, 3500);
   };
 
-  // Live 1-second ticker for all countdowns
+  // Live 1-second ticker for all countdowns & 20h feed expiration
   useEffect(() => {
     const interval = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(interval);
@@ -200,16 +206,18 @@ export default function App() {
       setWhatsappInput(createdProfile.whatsapp_number || '');
       setPromoMsgInput(createdProfile.promo_message || '');
       setActiveTab('profile');
-      showToast('Welcome to PulseDrop! Add your WhatsApp Vault in Profile.', 'success');
+      showToast('Welcome to PulseDrop! Add your WhatsApp Vault in Profile first.', 'success');
     }
 
     setAuthLoading(false);
   }, [inviteCodeInput]);
 
-  // Load Feed, Comments, Interactions & Bookmarks
+  // Load Feed (only posts within the last 20 hours), Comments, Interactions & Bookmarks
   const loadAllData = useCallback(async (userId) => {
     setLoadingFeed(true);
     try {
+      const cutoffIso = new Date(Date.now() - POST_MAX_AGE_MS).toISOString();
+
       const [postsRes, commentsRes, interactionsRes, bookmarksRes] = await Promise.all([
         supabase
           .from('posts')
@@ -224,6 +232,7 @@ export default function App() {
               inviter_boost_expires_at
             )
           `)
+          .gt('created_at', cutoffIso)
           .order('created_at', { ascending: false })
           .limit(60),
         supabase
@@ -243,18 +252,44 @@ export default function App() {
           .eq('user_id', userId),
       ]);
 
-      if (postsRes.data) setPosts(postsRes.data);
+      const loadedPosts = postsRes.data || [];
+      setPosts(loadedPosts);
+
+      const postOwnerMap = {};
+      for (const p of loadedPosts) {
+        postOwnerMap[p.id] = p.author_id;
+      }
+
+      let latestEngageTs = Number(localStorage.getItem(`pulsedrop_last_engage_${userId}`) || 0);
 
       if (commentsRes.data) {
         const grouped = {};
         for (const c of commentsRes.data) {
           if (!grouped[c.post_id]) grouped[c.post_id] = [];
           grouped[c.post_id].push(c);
+
+          // Track latest comment made by current user on another user's post
+          if (c.author_id === userId && postOwnerMap[c.post_id] && postOwnerMap[c.post_id] !== userId && c.created_at) {
+            const ts = new Date(c.created_at).getTime();
+            if (ts > latestEngageTs) latestEngageTs = ts;
+          }
         }
         setCommentsByPost(grouped);
       }
 
-      if (interactionsRes.data) setInteractions(interactionsRes.data);
+      if (interactionsRes.data) {
+        setInteractions(interactionsRes.data);
+        // Track latest interaction made by current user on another user's post
+        for (const item of interactionsRes.data) {
+          if (item.clicker_id === userId && item.author_id !== userId && item.created_at) {
+            const ts = new Date(item.created_at).getTime();
+            if (ts > latestEngageTs) latestEngageTs = ts;
+          }
+        }
+      }
+
+      setLastEngagementAt(latestEngageTs);
+
       if (bookmarksRes.data) {
         setBookmarkedIds(new Set(bookmarksRes.data.map((b) => b.post_id)));
       }
@@ -390,7 +425,7 @@ export default function App() {
     }
   };
 
-  // Publish a 45-char Promo Post (1 per 24 hours)
+  // Publish a 45-char Promo Post (1 every 8 hours)
   const handleCreatePost = async (e) => {
     e.preventDefault();
     if (!profile) return;
@@ -413,9 +448,9 @@ export default function App() {
     }
 
     if (profile.last_post_at) {
-      const unlockTime = new Date(profile.last_post_at).getTime() + 24 * 60 * 60 * 1000;
+      const unlockTime = new Date(profile.last_post_at).getTime() + POST_COOLDOWN_MS;
       if (unlockTime > now) {
-        showToast(`24h daily limit active. Next post in ${formatDuration(unlockTime - now)}.`, 'error');
+        showToast(`8h post cooldown active. Next post in ${formatDuration(unlockTime - now)}.`, 'error');
         return;
       }
     }
@@ -438,7 +473,7 @@ export default function App() {
       setPostContent('');
       await Promise.all([loadProfile(profile.id), loadAllData(profile.id)]);
       setActiveTab('feed');
-      showToast('Promo dropped live to the feed!', 'success');
+      showToast('Promo dropped live to the feed (active for 20h)!', 'success');
     } catch (err) {
       showToast(err.message || 'Could not publish post.', 'error');
     } finally {
@@ -446,9 +481,22 @@ export default function App() {
     }
   };
 
-  // Claim WhatsApp Click via Secure Server RPC
+  // Record engagement timestamp to enforce 5-minute cooldown between engagements
+  const recordEngagementTimestamp = (userId) => {
+    const ts = Date.now();
+    setLastEngagementAt(ts);
+    localStorage.setItem(`pulsedrop_last_engage_${userId}`, String(ts));
+  };
+
+  // Claim WhatsApp Click via Secure Server RPC (with 5-minute engagement cooldown check)
   const handleWhatsAppClick = async (post) => {
     if (!profile) return;
+
+    const remainingCooldown = Math.max(0, lastEngagementAt + ENGAGEMENT_COOLDOWN_MS - now);
+    if (post.author_id !== profile.id && remainingCooldown > 0) {
+      showToast(`Engagement cooldown active. Wait ${formatDuration(remainingCooldown)} before engaging another post.`, 'error');
+      return;
+    }
 
     try {
       const { data, error } = await supabase.rpc('claim_whatsapp_click', {
@@ -457,6 +505,7 @@ export default function App() {
 
       if (error) throw error;
 
+      recordEngagementTimestamp(profile.id);
       await Promise.all([loadProfile(profile.id), loadAllData(profile.id)]);
 
       const phone = data?.whatsapp_number;
@@ -474,7 +523,7 @@ export default function App() {
       window.open(waUrl, '_blank', 'noopener,noreferrer');
 
       showToast(
-        `Slot claimed (${data.batch_clicks}/${data.max_batch})! Saved for follow-back check.`,
+        `Slot claimed (${data.batch_clicks}/${data.max_batch})! 5m engagement cooldown started.`,
         'success'
       );
     } catch (err) {
@@ -518,10 +567,18 @@ export default function App() {
     await loadAllData(profile.id);
   };
 
-  // Add 20-char Link-Free Comment
-  const handleAddComment = async (postId) => {
+  // Add 20-char Link-Free Comment (respects 5-minute engagement cooldown on other users' posts)
+  const handleAddComment = async (post) => {
     if (!profile) return;
-    const text = (commentInputs[postId] || '').trim();
+
+    const isOwnPost = post.author_id === profile.id;
+    const remainingCooldown = Math.max(0, lastEngagementAt + ENGAGEMENT_COOLDOWN_MS - now);
+    if (!isOwnPost && remainingCooldown > 0) {
+      showToast(`Engagement cooldown active. Wait ${formatDuration(remainingCooldown)} to engage another post.`, 'error');
+      return;
+    }
+
+    const text = (commentInputs[post.id] || '').trim();
     if (!text || text.length > 20) {
       showToast('Comments must be 1–20 characters.', 'error');
       return;
@@ -532,7 +589,7 @@ export default function App() {
     }
 
     const { error } = await supabase.from('comments').insert({
-      post_id: postId,
+      post_id: post.id,
       author_id: profile.id,
       content: text,
     });
@@ -540,7 +597,10 @@ export default function App() {
     if (error) {
       showToast(error.message, 'error');
     } else {
-      setCommentInputs((prev) => ({ ...prev, [postId]: '' }));
+      if (!isOwnPost) {
+        recordEngagementTimestamp(profile.id);
+      }
+      setCommentInputs((prev) => ({ ...prev, [post.id]: '' }));
       await loadAllData(profile.id);
     }
   };
@@ -749,16 +809,29 @@ export default function App() {
     ? new Date(profile.inviter_boost_expires_at).getTime() - now
     : 0;
 
+  // 8-hour post lock
   const myNextPostAt = profile.last_post_at
-    ? new Date(profile.last_post_at).getTime() + 24 * 60 * 60 * 1000
+    ? new Date(profile.last_post_at).getTime() + POST_COOLDOWN_MS
     : 0;
   const postLockRemainingMs = Math.max(0, myNextPostAt - now);
 
-  const filteredPosts = posts.filter(
+  // 5-minute global engagement cooldown between engaging on other users' posts
+  const engagementCooldownRemainingMs = Math.max(
+    0,
+    lastEngagementAt + ENGAGEMENT_COOLDOWN_MS - now
+  );
+
+  // Filter posts: platform match + automatically hide posts older than 20 hours
+  const activePosts = posts.filter((p) => {
+    const createdAtMs = new Date(p.created_at).getTime();
+    return createdAtMs + POST_MAX_AGE_MS > now;
+  });
+
+  const filteredPosts = activePosts.filter(
     (p) => platformFilter === 'All' || p.platform === platformFilter
   );
 
-  const savedPosts = posts.filter((p) => bookmarkedIds.has(p.id));
+  const savedPosts = activePosts.filter((p) => bookmarkedIds.has(p.id));
   const pendingVerificationsCount = interactions.filter(
     (i) => i.clicker_id === profile.id && i.status === 'pending'
   ).length;
@@ -832,6 +905,19 @@ export default function App() {
         {/* TAB 1: LIVE FEED */}
         {activeTab === 'feed' && (
           <div>
+            {/* 5-Minute Engagement Cooldown Banner */}
+            {engagementCooldownRemainingMs > 0 && (
+              <div className="mb-3 px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between text-xs text-amber-200">
+                <span className="flex items-center gap-1.5 font-medium">
+                  <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  Engagement cooldown active
+                </span>
+                <span className="font-mono font-bold text-amber-300">
+                  {formatDuration(engagementCooldownRemainingMs)}
+                </span>
+              </div>
+            )}
+
             {/* Platform Filter Pills */}
             <div className="flex items-center gap-1.5 overflow-x-auto pb-3 no-scrollbar">
               {PLATFORMS.map((plat) => (
@@ -853,9 +939,9 @@ export default function App() {
             {filteredPosts.length === 0 ? (
               <div className="text-center py-14 bg-slate-900/50 border border-slate-800/80 rounded-2xl px-4">
                 <Sparkles className="w-8 h-8 text-emerald-400 mx-auto mb-2 opacity-80" />
-                <p className="text-sm font-semibold text-white">No promos in this filter yet</p>
+                <p className="text-sm font-semibold text-white">No active promos in this filter</p>
                 <p className="text-xs text-slate-400 mt-1">
-                  Be the first to drop a 45-character promo in the Post tab!
+                  Posts stay live for 20 hours. Be the first to drop a 45-character promo in Post!
                 </p>
               </div>
             ) : (
@@ -875,6 +961,11 @@ export default function App() {
                   const effectiveClicks =
                     post.cooldown_until && cooldownUntilMs <= now ? 0 : post.batch_clicks;
                   const slotsLeft = Math.max(0, maxBatch - effectiveClicks);
+
+                  const expiresInMs = Math.max(
+                    0,
+                    new Date(post.created_at).getTime() + POST_MAX_AGE_MS - now
+                  );
 
                   const mutualMs = isOwnPost ? 0 : getMutualCooldownMs(post.author_id);
                   const myInteraction = interactions.find(
@@ -913,7 +1004,7 @@ export default function App() {
                                 {getTrustScore(author)}% Trust
                               </span>
                               <span>•</span>
-                              <span>{author.verified_returns || 0} verified</span>
+                              <span>Expires in {formatDuration(expiresInMs)}</span>
                             </div>
                           </div>
                         </div>
@@ -962,6 +1053,18 @@ export default function App() {
                           <span className="px-3 py-2 rounded-xl bg-slate-800/80 text-slate-400 text-xs font-semibold">
                             Your Active Promo
                           </span>
+                        ) : myInteraction ? (
+                          <span className="px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-semibold">
+                            {myInteraction.status === 'verified' ? 'Verified ✓' : 'Claimed (Check Saved)'}
+                          </span>
+                        ) : engagementCooldownRemainingMs > 0 ? (
+                          <button
+                            disabled
+                            className="px-3 py-2 rounded-xl bg-slate-800 text-amber-300 text-xs font-semibold flex items-center gap-1.5 cursor-not-allowed"
+                          >
+                            <Clock className="w-3.5 h-3.5" />
+                            Wait {formatDuration(engagementCooldownRemainingMs)}
+                          </button>
                         ) : mutualMs > 0 ? (
                           <button
                             disabled
@@ -978,10 +1081,6 @@ export default function App() {
                             <Lock className="w-3.5 h-3.5" />
                             Cooling Down
                           </button>
-                        ) : myInteraction ? (
-                          <span className="px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-semibold">
-                            {myInteraction.status === 'verified' ? 'Verified ✓' : 'Claimed (Check Saved)'}
-                          </span>
                         ) : (
                           <button
                             onClick={() => handleWhatsAppClick(post)}
@@ -1026,7 +1125,12 @@ export default function App() {
                               <input
                                 type="text"
                                 maxLength={20}
-                                placeholder="e.g. Done! Follow back"
+                                disabled={!isOwnPost && engagementCooldownRemainingMs > 0}
+                                placeholder={
+                                  !isOwnPost && engagementCooldownRemainingMs > 0
+                                    ? `Wait ${formatDuration(engagementCooldownRemainingMs)}...`
+                                    : 'e.g. Done! Follow back'
+                                }
                                 value={commentInputs[post.id] || ''}
                                 onChange={(e) =>
                                   setCommentInputs((prev) => ({
@@ -1034,11 +1138,12 @@ export default function App() {
                                     [post.id]: e.target.value,
                                   }))
                                 }
-                                className="flex-1 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs focus:outline-none focus:border-emerald-500"
+                                className="flex-1 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs focus:outline-none focus:border-emerald-500 disabled:opacity-50"
                               />
                               <button
-                                onClick={() => handleAddComment(post.id)}
-                                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white"
+                                disabled={!isOwnPost && engagementCooldownRemainingMs > 0}
+                                onClick={() => handleAddComment(post)}
+                                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-xs font-semibold text-white"
                               >
                                 Send
                               </button>
@@ -1058,9 +1163,9 @@ export default function App() {
         {activeTab === 'post' && (
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
             <div>
-              <h2 className="text-base font-bold text-white">Drop a Daily Promo</h2>
+              <h2 className="text-base font-bold text-white">Drop a Promo</h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Text-only (max 45 chars, no URLs). Your current tier gives{' '}
+                Text-only (max 45 chars, no URLs). Live in feed for <strong>20 hours</strong> •{' '}
                 <strong className="text-emerald-400">
                   {hasInviterBoost ? '12 clicks / 1h 15m cooldown' : '7 clicks / 2h cooldown'}
                 </strong>
@@ -1072,10 +1177,10 @@ export default function App() {
               <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 space-y-1">
                 <div className="flex items-center gap-2 text-sm font-bold">
                   <Lock className="w-4 h-4 text-amber-400" />
-                  24-Hour Post Cooldown Active
+                  8-Hour Post Cooldown Active
                 </div>
                 <p className="text-xs text-amber-200/80">
-                  You can publish 1 promo every 24 hours to keep the feed organic. Next post unlocks
+                  You can publish 1 promo every 8 hours to keep the feed organic. Next post unlocks
                   in <strong>{formatDuration(postLockRemainingMs)}</strong>.
                 </p>
               </div>
@@ -1159,7 +1264,7 @@ export default function App() {
 
             {savedPosts.length === 0 ? (
               <div className="text-center py-12 bg-slate-900/40 border border-slate-800 rounded-2xl text-xs text-slate-400">
-                No saved promos yet. Clicking any WhatsApp button automatically saves it here!
+                No active saved promos yet. Clicking any WhatsApp button automatically saves it here!
               </div>
             ) : (
               savedPosts.map((post) => {
@@ -1202,6 +1307,14 @@ export default function App() {
                       <div className="py-2 px-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-semibold text-center">
                         Verified Exchange ✓
                       </div>
+                    ) : engagementCooldownRemainingMs > 0 ? (
+                      <button
+                        disabled
+                        className="w-full py-2.5 rounded-xl bg-slate-800 text-amber-300 font-semibold text-xs flex items-center justify-center gap-1.5 cursor-not-allowed"
+                      >
+                        <Clock className="w-3.5 h-3.5" />
+                        Wait {formatDuration(engagementCooldownRemainingMs)} to Engage
+                      </button>
                     ) : (
                       <button
                         onClick={() => handleWhatsAppClick(post)}
