@@ -24,10 +24,12 @@ const PLATFORMS = ['All', 'X', 'FB', 'IG', 'TikTok', 'YouTube'];
 const POST_PLATFORMS = ['X', 'FB', 'IG', 'TikTok', 'YouTube'];
 const URL_REGEX = /(https?:\/\/|www\.|[a-zA-Z0-9-]+\.(com|net|org|io|co|me|ly|gg|ng|xyz|app|link|tv|to)\b)/i;
 
-// Flexible Timing Rules
+// Flexible Timing & Character Rules
 const POST_MAX_AGE_MS = 20 * 60 * 60 * 1000; // Old posts clear from feed after 20 hours
 const POST_COOLDOWN_MS = 8 * 60 * 60 * 1000; // Users can make a new post every 8 hours
 const ENGAGEMENT_COOLDOWN_MS = 5 * 60 * 1000; // 5-minute cooldown between engagements on others' posts
+const POST_MAX_CHARS = 100; // Max post length
+const COMMENT_MAX_CHARS = 50; // Max quick note length
 
 function formatDuration(ms) {
   if (ms <= 0) return '0s';
@@ -425,7 +427,7 @@ export default function App() {
     }
   };
 
-  // Publish a 45-char Promo Post (1 every 8 hours)
+  // Publish a 100-char Promo Post (1 every 8 hours)
   const handleCreatePost = async (e) => {
     e.preventDefault();
     if (!profile) return;
@@ -437,8 +439,8 @@ export default function App() {
     }
 
     const trimmed = postContent.trim();
-    if (!trimmed || trimmed.length > 45) {
-      showToast('Post must be between 1 and 45 characters.', 'error');
+    if (!trimmed || trimmed.length > POST_MAX_CHARS) {
+      showToast(`Post must be between 1 and ${POST_MAX_CHARS} characters.`, 'error');
       return;
     }
 
@@ -541,7 +543,7 @@ export default function App() {
       if (error) throw error;
 
       await Promise.all([loadProfile(profile.id), loadAllData(profile.id)]);
-      showToast('Follow-back verified! Author Trust Score boosted & 1h mutual cooldown set.', 'success');
+      showToast('Follow-back verified! Author Trust Score boosted & 10m mutual cooldown set.', 'success');
     } catch (err) {
       showToast(err.message || 'Could not verify follow-back.', 'error');
     }
@@ -567,7 +569,7 @@ export default function App() {
     await loadAllData(profile.id);
   };
 
-  // Add 20-char Link-Free Comment (respects 5-minute engagement cooldown on other users' posts)
+  // Add 50-char Link-Free Comment (respects 5-minute engagement cooldown on other users' posts)
   const handleAddComment = async (post) => {
     if (!profile) return;
 
@@ -579,8 +581,8 @@ export default function App() {
     }
 
     const text = (commentInputs[post.id] || '').trim();
-    if (!text || text.length > 20) {
-      showToast('Comments must be 1–20 characters.', 'error');
+    if (!text || text.length > COMMENT_MAX_CHARS) {
+      showToast(`Comments must be 1–${COMMENT_MAX_CHARS} characters.`, 'error');
       return;
     }
     if (URL_REGEX.test(text)) {
@@ -605,7 +607,7 @@ export default function App() {
     }
   };
 
-  // Helper: Check 1-hour mutual cooldown with a given author
+  // Helper: Check 10-minute mutual cooldown with a given author
   const getMutualCooldownMs = (otherUserId) => {
     if (!profile) return 0;
     let maxUntil = 0;
@@ -941,7 +943,7 @@ export default function App() {
                 <Sparkles className="w-8 h-8 text-emerald-400 mx-auto mb-2 opacity-80" />
                 <p className="text-sm font-semibold text-white">No active promos in this filter</p>
                 <p className="text-xs text-slate-400 mt-1">
-                  Posts stay live for 20 hours. Be the first to drop a 45-character promo in Post!
+                  Posts stay live for 20 hours. Be the first to drop a {POST_MAX_CHARS}-character promo in Post!
                 </p>
               </div>
             ) : (
@@ -1026,8 +1028,8 @@ export default function App() {
                         </div>
                       </div>
 
-                      {/* 45-Char Text-Only Promo */}
-                      <p className="text-base font-semibold text-white tracking-tight bg-slate-950/70 border border-slate-800/80 rounded-xl px-3.5 py-3">
+                      {/* 100-Char Text-Only Promo */}
+                      <p className="text-sm font-semibold text-white tracking-tight bg-slate-950/70 border border-slate-800/80 rounded-xl px-3.5 py-3 break-words">
                         {post.content}
                       </p>
 
@@ -1092,7 +1094,7 @@ export default function App() {
                         )}
                       </div>
 
-                      {/* 20-Char Link-Free Micro Comments */}
+                      {/* 50-Char Link-Free Micro Comments */}
                       <div className="pt-2 border-t border-slate-800/80">
                         <button
                           onClick={() =>
@@ -1104,7 +1106,7 @@ export default function App() {
                           className="text-[11px] text-slate-400 hover:text-slate-200 flex items-center gap-1"
                         >
                           <MessageCircle className="w-3.5 h-3.5" />
-                          {postComments.length} quick notes (max 20 chars)
+                          {postComments.length} quick notes (max {COMMENT_MAX_CHARS} chars)
                         </button>
 
                         {openComments[post.id] && (
@@ -1112,10 +1114,10 @@ export default function App() {
                             {postComments.map((c) => (
                               <div
                                 key={c.id}
-                                className="text-xs bg-slate-950/70 px-2.5 py-1.5 rounded-lg flex items-center justify-between"
+                                className="text-xs bg-slate-950/70 px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2"
                               >
-                                <span className="text-slate-200">{c.content}</span>
-                                <span className="text-[10px] text-slate-500">
+                                <span className="text-slate-200 break-words">{c.content}</span>
+                                <span className="text-[10px] text-slate-500 shrink-0">
                                   @{c.author?.username}
                                 </span>
                               </div>
@@ -1124,12 +1126,12 @@ export default function App() {
                             <div className="flex gap-1.5">
                               <input
                                 type="text"
-                                maxLength={20}
+                                maxLength={COMMENT_MAX_CHARS}
                                 disabled={!isOwnPost && engagementCooldownRemainingMs > 0}
                                 placeholder={
                                   !isOwnPost && engagementCooldownRemainingMs > 0
                                     ? `Wait ${formatDuration(engagementCooldownRemainingMs)}...`
-                                    : 'e.g. Done! Follow back'
+                                    : 'e.g. Done! Check WhatsApp and follow back'
                                 }
                                 value={commentInputs[post.id] || ''}
                                 onChange={(e) =>
@@ -1159,15 +1161,15 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 2: CREATE 45-CHAR PROMO */}
+        {/* TAB 2: CREATE 100-CHAR PROMO */}
         {activeTab === 'post' && (
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
             <div>
               <h2 className="text-base font-bold text-white">Drop a Promo</h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Text-only (max 45 chars, no URLs). Live in feed for <strong>20 hours</strong> •{' '}
+                Text-only (max 100 chars, no URLs). Live in feed for 20 hours •{' '}
                 <strong className="text-emerald-400">
-                  {hasInviterBoost ? '12 clicks / 1h 15m cooldown' : '7 clicks / 2h cooldown'}
+                  {hasInviterBoost ? '12 clicks / 5min cooldown' : '7 clicks / 5min cooldown'}
                 </strong>
                 .
               </p>
@@ -1211,24 +1213,24 @@ export default function App() {
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-xs font-semibold text-slate-300">
-                      Short Promo Text (No Links)
+                      Promo Text (No Links)
                     </label>
                     <span
                       className={`text-xs font-mono ${
-                        postContent.length > 40 ? 'text-amber-400' : 'text-slate-400'
+                        postContent.length > 90 ? 'text-amber-400' : 'text-slate-400'
                       }`}
                     >
-                      {postContent.length}/45
+                      {postContent.length}/{POST_MAX_CHARS}
                     </span>
                   </div>
-                  <input
-                    type="text"
-                    maxLength={45}
+                  <textarea
+                    rows={2}
+                    maxLength={POST_MAX_CHARS}
                     required
-                    placeholder="e.g. Tech creator on X — 100% follow back!"
+                    placeholder="e.g. Tech & AI creator on X — 100% genuine follow back! Tap WhatsApp to connect."
                     value={postContent}
                     onChange={(e) => setPostContent(e.target.value)}
-                    className="w-full px-3.5 py-3 rounded-xl bg-slate-950 border border-slate-800 text-sm focus:outline-none focus:border-emerald-500"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm focus:outline-none focus:border-emerald-500"
                   />
                   {URL_REGEX.test(postContent) && (
                     <p className="text-xs text-rose-400 mt-1.5 flex items-center gap-1">
@@ -1258,7 +1260,7 @@ export default function App() {
               <h2 className="text-sm font-bold text-white">Saved & Follow-Back Tracker</h2>
               <p className="text-xs text-slate-400 mt-0.5">
                 After exchanging links on WhatsApp, tap <strong>Confirm Follow-Back</strong> to
-                credit their Trust Score and activate your 1-hour mutual cooldown.
+                credit their Trust Score and activate your <strong>10-minute mutual cooldown</strong>.
               </p>
             </div>
 
@@ -1293,7 +1295,7 @@ export default function App() {
                       </button>
                     </div>
 
-                    <p className="text-sm font-medium text-slate-200">{post.content}</p>
+                    <p className="text-sm font-medium text-slate-200 break-words">{post.content}</p>
 
                     {interaction?.status === 'pending' ? (
                       <button
@@ -1347,7 +1349,7 @@ export default function App() {
 
               <p className="text-xs text-slate-300 leading-relaxed">
                 Invite <strong>2 friends</strong> who complete at least 1 verified follow-back to
-                unlock <strong>12 clicks per batch</strong> + <strong>1h 15m cooldown</strong> for{' '}
+                unlock <strong>12 clicks per batch</strong> + <strong>5min cooldown</strong> for{' '}
                 <strong>15 days</strong>!
               </p>
 
