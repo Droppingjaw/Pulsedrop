@@ -30,6 +30,8 @@ const POST_COOLDOWN_MS = 8 * 60 * 60 * 1000; // Users can make a new post every 
 const ENGAGEMENT_COOLDOWN_MS = 5 * 60 * 1000; // 5-minute cooldown between engagements on others' posts
 const POST_MAX_CHARS = 100; // Max post length
 const COMMENT_MAX_CHARS = 50; // Max quick note length
+const STANDARD_BATCH_LIMIT = 8; // Standard tier batch clicks
+const BOOSTED_BATCH_LIMIT = 12; // Inviter boost batch clicks
 
 function formatDuration(ms) {
   if (ms <= 0) return '0s';
@@ -254,13 +256,7 @@ export default function App() {
           .eq('user_id', userId),
       ]);
 
-      const loadedPosts = postsRes.data || [];
-      setPosts(loadedPosts);
-
-      const postOwnerMap = {};
-      for (const p of loadedPosts) {
-        postOwnerMap[p.id] = p.author_id;
-      }
+      setPosts(postsRes.data || []);
 
       let latestEngageTs = Number(localStorage.getItem(`pulsedrop_last_engage_${userId}`) || 0);
 
@@ -269,19 +265,13 @@ export default function App() {
         for (const c of commentsRes.data) {
           if (!grouped[c.post_id]) grouped[c.post_id] = [];
           grouped[c.post_id].push(c);
-
-          // Track latest comment made by current user on another user's post
-          if (c.author_id === userId && postOwnerMap[c.post_id] && postOwnerMap[c.post_id] !== userId && c.created_at) {
-            const ts = new Date(c.created_at).getTime();
-            if (ts > latestEngageTs) latestEngageTs = ts;
-          }
         }
         setCommentsByPost(grouped);
       }
 
       if (interactionsRes.data) {
         setInteractions(interactionsRes.data);
-        // Track latest interaction made by current user on another user's post
+        // Track latest post engagement (WhatsApp click) made by current user on another user's post
         for (const item of interactionsRes.data) {
           if (item.clicker_id === userId && item.author_id !== userId && item.created_at) {
             const ts = new Date(item.created_at).getTime();
@@ -483,7 +473,7 @@ export default function App() {
     }
   };
 
-  // Record engagement timestamp to enforce 5-minute cooldown between engagements
+  // Record engagement timestamp to enforce 5-minute cooldown between engagements on other posts
   const recordEngagementTimestamp = (userId) => {
     const ts = Date.now();
     setLastEngagementAt(ts);
@@ -496,7 +486,10 @@ export default function App() {
 
     const remainingCooldown = Math.max(0, lastEngagementAt + ENGAGEMENT_COOLDOWN_MS - now);
     if (post.author_id !== profile.id && remainingCooldown > 0) {
-      showToast(`Engagement cooldown active. Wait ${formatDuration(remainingCooldown)} before engaging another post.`, 'error');
+      showToast(
+        `Engagement cooldown active. Wait ${formatDuration(remainingCooldown)} before engaging another post.`,
+        'error'
+      );
       return;
     }
 
@@ -524,8 +517,9 @@ export default function App() {
       const waUrl = `https://wa.me/${phone}?text=${encodeURIComponent(finalMsg)}`;
       window.open(waUrl, '_blank', 'noopener,noreferrer');
 
+      const displayMax = data.max_batch || STANDARD_BATCH_LIMIT;
       showToast(
-        `Slot claimed (${data.batch_clicks}/${data.max_batch})! 5m engagement cooldown started.`,
+        `Slot claimed (${data.batch_clicks}/${displayMax})! 5m engagement cooldown started.`,
         'success'
       );
     } catch (err) {
@@ -569,24 +563,17 @@ export default function App() {
     await loadAllData(profile.id);
   };
 
-  // Add 50-char Link-Free Comment (respects 5-minute engagement cooldown on other users' posts)
+  // Add 50-char Link-Free Quick Note (no 5-minute cooldown restriction)
   const handleAddComment = async (post) => {
     if (!profile) return;
 
-    const isOwnPost = post.author_id === profile.id;
-    const remainingCooldown = Math.max(0, lastEngagementAt + ENGAGEMENT_COOLDOWN_MS - now);
-    if (!isOwnPost && remainingCooldown > 0) {
-      showToast(`Engagement cooldown active. Wait ${formatDuration(remainingCooldown)} to engage another post.`, 'error');
-      return;
-    }
-
     const text = (commentInputs[post.id] || '').trim();
     if (!text || text.length > COMMENT_MAX_CHARS) {
-      showToast(`Comments must be 1–${COMMENT_MAX_CHARS} characters.`, 'error');
+      showToast(`Quick notes must be 1–${COMMENT_MAX_CHARS} characters.`, 'error');
       return;
     }
     if (URL_REGEX.test(text)) {
-      showToast('No URLs allowed in comments.', 'error');
+      showToast('No URLs allowed in quick notes.', 'error');
       return;
     }
 
@@ -599,9 +586,6 @@ export default function App() {
     if (error) {
       showToast(error.message, 'error');
     } else {
-      if (!isOwnPost) {
-        recordEngagementTimestamp(profile.id);
-      }
       setCommentInputs((prev) => ({ ...prev, [post.id]: '' }));
       await loadAllData(profile.id);
     }
@@ -854,11 +838,11 @@ export default function App() {
                 <span className="font-bold text-base tracking-tight text-white">PulseDrop</span>
                 {hasInviterBoost ? (
                   <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                    12-BATCH BOOST
+                    {BOOSTED_BATCH_LIMIT}-BATCH BOOST
                   </span>
                 ) : (
                   <span className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-800 text-slate-300">
-                    7-BATCH
+                    {STANDARD_BATCH_LIMIT}-BATCH
                   </span>
                 )}
               </div>
@@ -955,7 +939,7 @@ export default function App() {
                     author.inviter_boost_expires_at &&
                     new Date(author.inviter_boost_expires_at).getTime() > now;
 
-                  const maxBatch = authorBoosted ? 12 : 7;
+                  const maxBatch = authorBoosted ? BOOSTED_BATCH_LIMIT : STANDARD_BATCH_LIMIT;
                   const cooldownUntilMs = post.cooldown_until
                     ? new Date(post.cooldown_until).getTime()
                     : 0;
@@ -997,7 +981,7 @@ export default function App() {
                               </span>
                               {authorBoosted && (
                                 <span className="px-1.5 py-0.2 text-[9px] font-bold rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                                  12-BATCH
+                                  {BOOSTED_BATCH_LIMIT}-BATCH
                                 </span>
                               )}
                             </div>
@@ -1094,7 +1078,7 @@ export default function App() {
                         )}
                       </div>
 
-                      {/* 50-Char Link-Free Micro Comments */}
+                      {/* 50-Char Link-Free Quick Notes (Unrestricted) */}
                       <div className="pt-2 border-t border-slate-800/80">
                         <button
                           onClick={() =>
@@ -1127,12 +1111,7 @@ export default function App() {
                               <input
                                 type="text"
                                 maxLength={COMMENT_MAX_CHARS}
-                                disabled={!isOwnPost && engagementCooldownRemainingMs > 0}
-                                placeholder={
-                                  !isOwnPost && engagementCooldownRemainingMs > 0
-                                    ? `Wait ${formatDuration(engagementCooldownRemainingMs)}...`
-                                    : 'e.g. Done! Check WhatsApp and follow back'
-                                }
+                                placeholder="e.g. Done! Check WhatsApp and follow back"
                                 value={commentInputs[post.id] || ''}
                                 onChange={(e) =>
                                   setCommentInputs((prev) => ({
@@ -1140,12 +1119,11 @@ export default function App() {
                                     [post.id]: e.target.value,
                                   }))
                                 }
-                                className="flex-1 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+                                className="flex-1 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs focus:outline-none focus:border-emerald-500"
                               />
                               <button
-                                disabled={!isOwnPost && engagementCooldownRemainingMs > 0}
                                 onClick={() => handleAddComment(post)}
-                                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-xs font-semibold text-white"
+                                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white"
                               >
                                 Send
                               </button>
@@ -1167,9 +1145,11 @@ export default function App() {
             <div>
               <h2 className="text-base font-bold text-white">Drop a Promo</h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Text-only (max 100 chars, no URLs). Live in feed for 20 hours •{' '}
+                Text-only (max {POST_MAX_CHARS} chars, no URLs). Live in feed for 20 hours •{' '}
                 <strong className="text-emerald-400">
-                  {hasInviterBoost ? '12 clicks / 5min cooldown' : '7 clicks / 5min cooldown'}
+                  {hasInviterBoost
+                    ? `${BOOSTED_BATCH_LIMIT} clicks / 5min cooldown`
+                    : `${STANDARD_BATCH_LIMIT} clicks / 5min cooldown`}
                 </strong>
                 .
               </p>
@@ -1349,7 +1329,8 @@ export default function App() {
 
               <p className="text-xs text-slate-300 leading-relaxed">
                 Invite <strong>2 friends</strong> who complete at least 1 verified follow-back to
-                unlock <strong>12 clicks per batch</strong> + <strong>5min cooldown</strong> for{' '}
+                unlock <strong>{BOOSTED_BATCH_LIMIT} clicks per batch</strong> (up from{' '}
+                {STANDARD_BATCH_LIMIT}) + <strong>5min cooldown</strong> for{' '}
                 <strong>15 days</strong>!
               </p>
 
