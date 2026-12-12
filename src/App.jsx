@@ -1240,7 +1240,7 @@ export default function App() {
               <h2 className="text-sm font-bold text-white">Saved & Follow-Back Tracker</h2>
               <p className="text-xs text-slate-400 mt-0.5">
                 After exchanging links on WhatsApp, tap <strong>Confirm Follow-Back</strong> to
-                credit their Trust Score and activate your <strong>10-minute mutual cooldown</strong>.
+                credit Your Trust Score.
               </p>
             </div>
 
