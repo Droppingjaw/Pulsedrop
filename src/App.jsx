@@ -471,7 +471,7 @@ export default function App() {
     }
   };
 
-  // Delete Own Post
+  // Delete Own Post & reset 8h cooldown to the previous remaining post (or null)
   const handleDeletePost = async (postId) => {
     if (!profile) return;
     const confirmed = window.confirm('Delete this post permanently? This cannot be undone.');
@@ -487,8 +487,23 @@ export default function App() {
 
       if (error) throw error;
 
-      setPosts((prev) => prev.filter((p) => p.id !== postId));
-      showToast('Post deleted from the feed.', 'success');
+      const remainingPosts = posts.filter((p) => p.id !== postId);
+      const myRemainingPosts = remainingPosts
+        .filter((p) => p.author_id === profile.id)
+        .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+
+      const nextLastPostAt = myRemainingPosts[0]?.created_at || null;
+
+      const { error: profileErr } = await supabase
+        .from('profiles')
+        .update({ last_post_at: nextLastPostAt })
+        .eq('id', profile.id);
+
+      if (profileErr) throw profileErr;
+
+      setPosts(remainingPosts);
+      setProfile((prev) => (prev ? { ...prev, last_post_at: nextLastPostAt } : prev));
+      showToast('Post deleted — you can drop a new promo anytime!', 'success');
     } catch (err) {
       showToast(err.message || 'Could not delete post.', 'error');
     } finally {
@@ -974,16 +989,6 @@ export default function App() {
                           >
                             <Bookmark className="w-3.5 h-3.5" />
                           </button>
-                          {isOwnPost && (
-                            <button
-                              onClick={() => handleDeletePost(post.id)}
-                              disabled={deletingPostId === post.id}
-                              title="Delete post"
-                              className="p-1.5 rounded-lg border bg-slate-950 border-slate-800 text-rose-400 hover:bg-rose-950/50 transition disabled:opacity-40"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
                         </div>
                       </div>
 
@@ -1000,14 +1005,9 @@ export default function App() {
                         </div>
 
                         {isOwnPost ? (
-                          <button
-                            onClick={() => handleDeletePost(post.id)}
-                            disabled={deletingPostId === post.id}
-                            className="px-3 py-2 rounded-xl bg-rose-950/40 hover:bg-rose-950/70 border border-rose-500/30 text-rose-300 text-xs font-semibold flex items-center gap-1.5 transition"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            {deletingPostId === post.id ? 'Deleting...' : 'Delete Post'}
-                          </button>
+                          <span className="px-3 py-2 rounded-xl bg-slate-800/80 text-slate-400 text-xs font-semibold">
+                            Your Active Promo
+                          </span>
                         ) : myInteraction ? (
                           <span className="px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-semibold">
                             {myInteraction.status === 'verified' ? 'Verified ✓' : 'Clicked (Check Saved)'}
@@ -1103,6 +1103,38 @@ export default function App() {
               </p>
             </div>
 
+            {/* Active Post Card inside Post Tab (with trash icon to delete & reset 8h cooldown) */}
+            {activePosts
+              .filter((p) => p.author_id === profile.id)
+              .map((myPost) => (
+                <div
+                  key={myPost.id}
+                  className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-2"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px] font-bold text-emerald-400">
+                      {myPost.platform} • Active
+                    </span>
+                    <button
+                      onClick={() => handleDeletePost(myPost.id)}
+                      disabled={deletingPostId === myPost.id}
+                      title="Delete post"
+                      aria-label="Delete post"
+                      className="p-1.5 rounded-lg border bg-slate-900 border-slate-800 text-rose-400 hover:bg-rose-950/50 transition disabled:opacity-40"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <p className="text-sm font-medium text-white break-words">
+                    {myPost.content}
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    {myPost.batch_clicks || 0}{' '}
+                    {(myPost.batch_clicks || 0) === 1 ? 'click' : 'clicks'} so far
+                  </p>
+                </div>
+              ))}
+
             {postLockRemainingMs > 0 ? (
               <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 space-y-1">
                 <div className="flex items-center gap-2 text-sm font-bold">
@@ -1110,8 +1142,9 @@ export default function App() {
                   8-Hour Post Cooldown Active
                 </div>
                 <p className="text-xs text-amber-200/80">
-                  You can publish 1 promo every 8 hours to keep the feed organic. Next post unlocks
-                  in <strong>{formatDuration(postLockRemainingMs)}</strong>.
+                  You can publish 1 promo every 8 hours to keep the feed organic. Delete your
+                  active post above to reset the timer, or wait{' '}
+                  <strong>{formatDuration(postLockRemainingMs)}</strong>.
                 </p>
               </div>
             ) : (
