@@ -17,21 +17,20 @@ import {
   LogOut,
   Users,
   RefreshCw,
+  Trash2,
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 
-const PLATFORMS = ['All', 'X', 'FB', 'IG', 'TikTok', 'YouTube'];
-const POST_PLATFORMS = ['X', 'FB', 'IG', 'TikTok', 'YouTube'];
+const PLATFORMS = ['All', 'X', 'FB', 'IG', 'TikTok', 'YouTube', 'Others'];
+const POST_PLATFORMS = ['X', 'FB', 'IG', 'TikTok', 'YouTube', 'Others'];
 const URL_REGEX = /(https?:\/\/|www\.|[a-zA-Z0-9-]+\.(com|net|org|io|co|me|ly|gg|ng|xyz|app|link|tv|to)\b)/i;
 
-// Flexible Timing & Character Rules
+// Timing & Character Rules
 const POST_MAX_AGE_MS = 20 * 60 * 60 * 1000; // Old posts clear from feed after 20 hours
 const POST_COOLDOWN_MS = 8 * 60 * 60 * 1000; // Users can make a new post every 8 hours
 const ENGAGEMENT_COOLDOWN_MS = 5 * 60 * 1000; // 5-minute cooldown between engagements on others' posts
 const POST_MAX_CHARS = 100; // Max post length
 const COMMENT_MAX_CHARS = 50; // Max quick note length
-const STANDARD_BATCH_LIMIT = 8; // Standard tier batch clicks
-const BOOSTED_BATCH_LIMIT = 12; // Inviter boost batch clicks
 
 function formatDuration(ms) {
   if (ms <= 0) return '0s';
@@ -82,6 +81,7 @@ export default function App() {
   const [bookmarkedIds, setBookmarkedIds] = useState(new Set());
   const [loadingFeed, setLoadingFeed] = useState(false);
   const [lastEngagementAt, setLastEngagementAt] = useState(0);
+  const [deletingPostId, setDeletingPostId] = useState(null);
 
   // New Post Form State
   const [postPlatform, setPostPlatform] = useState('X');
@@ -216,7 +216,7 @@ export default function App() {
     setAuthLoading(false);
   }, [inviteCodeInput]);
 
-  // Load Feed (only posts within the last 20 hours), Comments, Interactions & Bookmarks
+  // Load Feed (only posts within the last 20 hours, newest first), Comments, Interactions & Bookmarks
   const loadAllData = useCallback(async (userId) => {
     setLoadingFeed(true);
     try {
@@ -232,8 +232,7 @@ export default function App() {
               username,
               display_name,
               verified_returns,
-              total_exchanges,
-              inviter_boost_expires_at
+              total_exchanges
             )
           `)
           .gt('created_at', cutoffIso)
@@ -271,7 +270,6 @@ export default function App() {
 
       if (interactionsRes.data) {
         setInteractions(interactionsRes.data);
-        // Track latest post engagement (WhatsApp click) made by current user on another user's post
         for (const item of interactionsRes.data) {
           if (item.clicker_id === userId && item.author_id !== userId && item.created_at) {
             const ts = new Date(item.created_at).getTime();
@@ -473,6 +471,31 @@ export default function App() {
     }
   };
 
+  // Delete Own Post
+  const handleDeletePost = async (postId) => {
+    if (!profile) return;
+    const confirmed = window.confirm('Delete this post permanently? This cannot be undone.');
+    if (!confirmed) return;
+
+    setDeletingPostId(postId);
+    try {
+      const { error } = await supabase
+        .from('posts')
+        .delete()
+        .eq('id', postId)
+        .eq('author_id', profile.id);
+
+      if (error) throw error;
+
+      setPosts((prev) => prev.filter((p) => p.id !== postId));
+      showToast('Post deleted from the feed.', 'success');
+    } catch (err) {
+      showToast(err.message || 'Could not delete post.', 'error');
+    } finally {
+      setDeletingPostId(null);
+    }
+  };
+
   // Record engagement timestamp to enforce 5-minute cooldown between engagements on other posts
   const recordEngagementTimestamp = (userId) => {
     const ts = Date.now();
@@ -480,7 +503,7 @@ export default function App() {
     localStorage.setItem(`pulsedrop_last_engage_${userId}`, String(ts));
   };
 
-  // Claim WhatsApp Click via Secure Server RPC (with 5-minute engagement cooldown check)
+  // Open WhatsApp (unlimited clicks per post, 5-minute global cooldown between engagements)
   const handleWhatsAppClick = async (post) => {
     if (!profile) return;
 
@@ -509,7 +532,7 @@ export default function App() {
         return;
       }
 
-      const defaultIntro = `Hi! Found your ${post.platform} promo on PulseDrop ("${post.content}"). Let's follow for follow!`;
+      const defaultIntro = `Hi! Found your ${post.platform} promo on PulseDrop ("${post.content}"). Let's connect!`;
       const finalMsg = data.promo_message
         ? `${defaultIntro}\n\n${data.promo_message}`
         : defaultIntro;
@@ -517,13 +540,9 @@ export default function App() {
       const waUrl = `https://wa.me/${phone}?text=${encodeURIComponent(finalMsg)}`;
       window.open(waUrl, '_blank', 'noopener,noreferrer');
 
-      const displayMax = data.max_batch || STANDARD_BATCH_LIMIT;
-      showToast(
-        `Slot claimed (${data.batch_clicks}/${displayMax})! 5m engagement cooldown started.`,
-        'success'
-      );
+      showToast('Opening WhatsApp! 5m engagement cooldown started.', 'success');
     } catch (err) {
-      showToast(err.message || 'Unable to claim slot right now.', 'error');
+      showToast(err.message || 'Unable to open WhatsApp right now.', 'error');
     }
   };
 
@@ -537,7 +556,7 @@ export default function App() {
       if (error) throw error;
 
       await Promise.all([loadProfile(profile.id), loadAllData(profile.id)]);
-      showToast('Follow-back verified! Author Trust Score boosted & 10m mutual cooldown set.', 'success');
+      showToast('Follow-back verified! Author Trust Score boosted.', 'success');
     } catch (err) {
       showToast(err.message || 'Could not verify follow-back.', 'error');
     }
@@ -563,7 +582,7 @@ export default function App() {
     await loadAllData(profile.id);
   };
 
-  // Add 50-char Link-Free Quick Note (no 5-minute cooldown restriction)
+  // Add 50-char Link-Free Quick Note (unrestricted)
   const handleAddComment = async (post) => {
     if (!profile) return;
 
@@ -589,22 +608,6 @@ export default function App() {
       setCommentInputs((prev) => ({ ...prev, [post.id]: '' }));
       await loadAllData(profile.id);
     }
-  };
-
-  // Helper: Check 10-minute mutual cooldown with a given author
-  const getMutualCooldownMs = (otherUserId) => {
-    if (!profile) return 0;
-    let maxUntil = 0;
-    for (const item of interactions) {
-      const involvesPair =
-        (item.clicker_id === profile.id && item.author_id === otherUserId) ||
-        (item.clicker_id === otherUserId && item.author_id === profile.id);
-      if (involvesPair && item.mutual_cooldown_until) {
-        const ts = new Date(item.mutual_cooldown_until).getTime();
-        if (ts > maxUntil) maxUntil = ts;
-      }
-    }
-    return Math.max(0, maxUntil - now);
   };
 
   // Helper: Trust Score %
@@ -787,14 +790,6 @@ export default function App() {
     );
   }
 
-  // Derived User Tier & Cooldowns
-  const hasInviterBoost =
-    profile.inviter_boost_expires_at &&
-    new Date(profile.inviter_boost_expires_at).getTime() > now;
-  const boostRemainingMs = hasInviterBoost
-    ? new Date(profile.inviter_boost_expires_at).getTime() - now
-    : 0;
-
   // 8-hour post lock
   const myNextPostAt = profile.last_post_at
     ? new Date(profile.last_post_at).getTime() + POST_COOLDOWN_MS
@@ -834,18 +829,7 @@ export default function App() {
               <Flame className="w-4 h-4 text-emerald-400" />
             </div>
             <div>
-              <div className="flex items-center gap-1.5">
-                <span className="font-bold text-base tracking-tight text-white">PulseDrop</span>
-                {hasInviterBoost ? (
-                  <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                    {BOOSTED_BATCH_LIMIT}-BATCH BOOST
-                  </span>
-                ) : (
-                  <span className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-800 text-slate-300">
-                    {STANDARD_BATCH_LIMIT}-BATCH
-                  </span>
-                )}
-              </div>
+              <span className="font-bold text-base tracking-tight text-white">PulseDrop</span>
               <p className="text-[11px] text-slate-400">@{profile.username}</p>
             </div>
           </div>
@@ -935,30 +919,16 @@ export default function App() {
                 {filteredPosts.map((post) => {
                   const author = post.author || {};
                   const isOwnPost = post.author_id === profile.id;
-                  const authorBoosted =
-                    author.inviter_boost_expires_at &&
-                    new Date(author.inviter_boost_expires_at).getTime() > now;
-
-                  const maxBatch = authorBoosted ? BOOSTED_BATCH_LIMIT : STANDARD_BATCH_LIMIT;
-                  const cooldownUntilMs = post.cooldown_until
-                    ? new Date(post.cooldown_until).getTime()
-                    : 0;
-                  const isPostCoolingDown = cooldownUntilMs > now;
-                  const effectiveClicks =
-                    post.cooldown_until && cooldownUntilMs <= now ? 0 : post.batch_clicks;
-                  const slotsLeft = Math.max(0, maxBatch - effectiveClicks);
-
                   const expiresInMs = Math.max(
                     0,
                     new Date(post.created_at).getTime() + POST_MAX_AGE_MS - now
                   );
-
-                  const mutualMs = isOwnPost ? 0 : getMutualCooldownMs(post.author_id);
                   const myInteraction = interactions.find(
                     (i) => i.post_id === post.id && i.clicker_id === profile.id
                   );
                   const isSaved = bookmarkedIds.has(post.id);
                   const postComments = commentsByPost[post.id] || [];
+                  const totalClicks = post.batch_clicks || 0;
 
                   return (
                     <div
@@ -979,11 +949,6 @@ export default function App() {
                               <span className="text-[11px] text-slate-400">
                                 @{author.username}
                               </span>
-                              {authorBoosted && (
-                                <span className="px-1.5 py-0.2 text-[9px] font-bold rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                                  {BOOSTED_BATCH_LIMIT}-BATCH
-                                </span>
-                              )}
                             </div>
                             <div className="flex items-center gap-2 text-[11px] text-slate-400">
                               <span className="text-emerald-400 font-medium">
@@ -1009,6 +974,16 @@ export default function App() {
                           >
                             <Bookmark className="w-3.5 h-3.5" />
                           </button>
+                          {isOwnPost && (
+                            <button
+                              onClick={() => handleDeletePost(post.id)}
+                              disabled={deletingPostId === post.id}
+                              title="Delete post"
+                              className="p-1.5 rounded-lg border bg-slate-950 border-slate-800 text-rose-400 hover:bg-rose-950/50 transition disabled:opacity-40"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
 
@@ -1017,31 +992,25 @@ export default function App() {
                         {post.content}
                       </p>
 
-                      {/* Batch Progress & WhatsApp Action */}
+                      {/* Clicks Count & WhatsApp Action */}
                       <div className="flex items-center justify-between gap-2 pt-0.5">
-                        <div className="text-xs">
-                          {isPostCoolingDown ? (
-                            <span className="inline-flex items-center gap-1 text-amber-300 font-medium">
-                              <Clock className="w-3.5 h-3.5" />
-                              Batch full • Resets in {formatDuration(cooldownUntilMs - now)}
-                            </span>
-                          ) : (
-                            <span className="text-slate-400">
-                              Batch:{' '}
-                              <strong className="text-emerald-400">
-                                {slotsLeft}/{maxBatch} left
-                              </strong>
-                            </span>
-                          )}
+                        <div className="text-xs text-slate-400">
+                          <strong className="text-emerald-400">{totalClicks}</strong>{' '}
+                          {totalClicks === 1 ? 'click' : 'clicks'}
                         </div>
 
                         {isOwnPost ? (
-                          <span className="px-3 py-2 rounded-xl bg-slate-800/80 text-slate-400 text-xs font-semibold">
-                            Your Active Promo
-                          </span>
+                          <button
+                            onClick={() => handleDeletePost(post.id)}
+                            disabled={deletingPostId === post.id}
+                            className="px-3 py-2 rounded-xl bg-rose-950/40 hover:bg-rose-950/70 border border-rose-500/30 text-rose-300 text-xs font-semibold flex items-center gap-1.5 transition"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            {deletingPostId === post.id ? 'Deleting...' : 'Delete Post'}
+                          </button>
                         ) : myInteraction ? (
                           <span className="px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-semibold">
-                            {myInteraction.status === 'verified' ? 'Verified ✓' : 'Claimed (Check Saved)'}
+                            {myInteraction.status === 'verified' ? 'Verified ✓' : 'Clicked (Check Saved)'}
                           </span>
                         ) : engagementCooldownRemainingMs > 0 ? (
                           <button
@@ -1051,29 +1020,13 @@ export default function App() {
                             <Clock className="w-3.5 h-3.5" />
                             Wait {formatDuration(engagementCooldownRemainingMs)}
                           </button>
-                        ) : mutualMs > 0 ? (
-                          <button
-                            disabled
-                            className="px-3 py-2 rounded-xl bg-slate-800 text-amber-300 text-xs font-semibold flex items-center gap-1.5 cursor-not-allowed"
-                          >
-                            <Clock className="w-3.5 h-3.5" />
-                            Mutual Wait {formatDuration(mutualMs)}
-                          </button>
-                        ) : isPostCoolingDown ? (
-                          <button
-                            disabled
-                            className="px-3.5 py-2 rounded-xl bg-slate-800 text-slate-400 text-xs font-semibold flex items-center gap-1.5 cursor-not-allowed"
-                          >
-                            <Lock className="w-3.5 h-3.5" />
-                            Cooling Down
-                          </button>
                         ) : (
                           <button
                             onClick={() => handleWhatsAppClick(post)}
                             className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 transition shadow-sm"
                           >
                             <ExternalLink className="w-3.5 h-3.5" />
-                            WhatsApp ({slotsLeft}/{maxBatch})
+                            WhatsApp
                           </button>
                         )}
                       </div>
@@ -1146,12 +1099,7 @@ export default function App() {
               <h2 className="text-base font-bold text-white">Drop a Promo</h2>
               <p className="text-xs text-slate-400 mt-0.5">
                 Text-only (max {POST_MAX_CHARS} chars, no URLs). Live in feed for 20 hours •{' '}
-                <strong className="text-emerald-400">
-                  {hasInviterBoost
-                    ? `${BOOSTED_BATCH_LIMIT} clicks / 5min cooldown`
-                    : `${STANDARD_BATCH_LIMIT} clicks / 5min cooldown`}
-                </strong>
-                .
+                <strong className="text-emerald-400">Unlimited WhatsApp clicks</strong>.
               </p>
             </div>
 
@@ -1170,9 +1118,9 @@ export default function App() {
               <form onSubmit={handleCreatePost} className="space-y-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                    Target Platform
+                    Category / Platform
                   </label>
-                  <div className="grid grid-cols-5 gap-1.5">
+                  <div className="grid grid-cols-3 gap-1.5">
                     {POST_PLATFORMS.map((plat) => (
                       <button
                         type="button"
@@ -1207,7 +1155,7 @@ export default function App() {
                     rows={2}
                     maxLength={POST_MAX_CHARS}
                     required
-                    placeholder="e.g. Tech & AI creator on X — 100% genuine follow back! Tap WhatsApp to connect."
+                    placeholder="e.g. Tech & AI creator — 100% genuine connect! Tap WhatsApp to chat."
                     value={postContent}
                     onChange={(e) => setPostContent(e.target.value)}
                     className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm focus:outline-none focus:border-emerald-500"
@@ -1240,7 +1188,7 @@ export default function App() {
               <h2 className="text-sm font-bold text-white">Saved & Follow-Back Tracker</h2>
               <p className="text-xs text-slate-400 mt-0.5">
                 After exchanging links on WhatsApp, tap <strong>Confirm Follow-Back</strong> to
-                credit Your Trust Score.
+                credit their Trust Score.
               </p>
             </div>
 
@@ -1312,42 +1260,19 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 4: PROFILE, WHATSAPP VAULT & 15-DAY INVITER BOOST */}
+        {/* TAB 4: PROFILE & WHATSAPP VAULT */}
         {activeTab === 'profile' && (
           <div className="space-y-4">
-            {/* Inviter Boost Card */}
-            <div className="bg-gradient-to-br from-slate-900 to-slate-900/80 border border-amber-500/30 rounded-2xl p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Users className="w-4 h-4 text-amber-400" />
-                  <h3 className="text-sm font-bold text-white">15-Day Inviter Boost</h3>
-                </div>
-                <span className="text-xs font-bold text-amber-300">
-                  {profile.verified_invites_count || 0}/2 Verified Invites
-                </span>
+            {/* Invite Card */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <Users className="w-4 h-4 text-emerald-400" />
+                <h3 className="text-sm font-bold text-white">Invite Friends</h3>
               </div>
 
               <p className="text-xs text-slate-300 leading-relaxed">
-                Invite <strong>2 friends</strong> who complete at least 1 verified follow-back to
-                unlock <strong>{BOOSTED_BATCH_LIMIT} clicks per batch</strong> (up from{' '}
-                {STANDARD_BATCH_LIMIT}) + <strong>5min cooldown</strong> for{' '}
-                <strong>15 days</strong>!
+                Share your referral link so friends can join PulseDrop and start connecting.
               </p>
-
-              {hasInviterBoost ? (
-                <div className="px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-200 text-xs font-semibold">
-                  Boost Active! Time remaining: {formatDuration(boostRemainingMs)}
-                </div>
-              ) : (
-                <div className="w-full bg-slate-950 rounded-full h-2 overflow-hidden border border-slate-800">
-                  <div
-                    className="bg-amber-400 h-full transition-all"
-                    style={{
-                      width: `${Math.min(100, ((profile.verified_invites_count || 0) / 2) * 100)}%`,
-                    }}
-                  />
-                </div>
-              )}
 
               <div className="flex items-center gap-2 pt-1">
                 <input
@@ -1364,7 +1289,7 @@ export default function App() {
                     setTimeout(() => setCopiedInvite(false), 2000);
                     showToast('Invite link copied!', 'success');
                   }}
-                  className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1"
+                  className="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1"
                 >
                   {copiedInvite ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                   {copiedInvite ? 'Copied' : 'Copy'}
@@ -1380,7 +1305,7 @@ export default function App() {
               <div>
                 <h3 className="text-sm font-bold text-white">WhatsApp Vault</h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Where visitors land when they claim one of your promo slots.
+                  Where visitors land when they tap WhatsApp on your post.
                 </p>
               </div>
 
