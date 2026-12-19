@@ -18,6 +18,8 @@ import {
   Users,
   RefreshCw,
   Trash2,
+  HelpCircle,
+  ArrowLeft,
 } from 'lucide-react';
 import { supabase } from './supabaseClient';
 
@@ -29,8 +31,45 @@ const URL_REGEX = /(https?:\/\/|www\.|[a-zA-Z0-9-]+\.(com|net|org|io|co|me|ly|gg
 const POST_MAX_AGE_MS = 20 * 60 * 60 * 1000; // Old posts clear from feed after 20 hours
 const POST_COOLDOWN_MS = 8 * 60 * 60 * 1000; // Users can make a new post every 8 hours
 const ENGAGEMENT_COOLDOWN_MS = 5 * 60 * 1000; // 5-minute cooldown between engagements on others' posts
+const ENGAGEMENT_WINDOW_MS = 20 * 60 * 60 * 1000; // 20-hour rolling window for outbound engagements
+const MAX_ENGAGEMENTS_20H = 20; // Max 20 outbound WhatsApp clicks in 20 hours
 const POST_MAX_CHARS = 100; // Max post length
 const COMMENT_MAX_CHARS = 50; // Max quick note length
+
+const FAQ_ITEMS = [
+  {
+    q: 'How does PulseDrop work?',
+    a: 'You drop a short text-only promo (no links) describing what you do or what you want to connect on. Other users tap WhatsApp on your card to message you directly and exchange handles or links safely off-feed.',
+  },
+  {
+    q: 'Why can I only click 20 posts in 20 hours?',
+    a: 'Messaging too many new numbers on WhatsApp in a short time can trigger temporary spam blocks. Capping outbound clicks at 20 per 20 hours (with a 5-minute break between clicks) protects your WhatsApp account. Receiving messages from others on your own post is completely unlimited.',
+  },
+  {
+    q: 'Why are links/URLs blocked in posts and quick notes?',
+    a: 'Keeping the feed link-free stops spam bots and protects accounts from automated link penalties. Share your social handle or link inside WhatsApp instead.',
+  },
+  {
+    q: 'How long does my post stay live?',
+    a: 'Every post stays live on the feed for 20 hours, ordered newest-first. After 20 hours it automatically clears out to keep the feed fresh.',
+  },
+  {
+    q: 'How does the 8-hour post cooldown and deleting work?',
+    a: 'You can drop 1 new promo every 8 hours. If you already got enough clicks or want to change your promo, go to the Post tab and tap the trash icon to delete your active post—your 8-hour timer resets immediately.',
+  },
+  {
+    q: 'What is the Trust Score?',
+    a: 'Whenever someone clicks WhatsApp on your post, it saves in their Saved tab. After you follow back or complete the exchange, they tap "Confirm Follow-Back" to boost your Trust Score percentage.',
+  },
+  {
+    q: 'Are Quick Notes limited by the 5-minute cooldown?',
+    a: 'No. Quick notes (up to 50 characters, no URLs) are unrestricted so you can freely drop a quick note like "Done! Check WhatsApp" at any time.',
+  },
+  {
+    q: 'What is the "Others" category for?',
+    a: 'Use "Others" for promos outside X, Facebook, Instagram, TikTok, or YouTube—such as communities, WhatsApp channels, newsletters, or general collaborations.',
+  },
+];
 
 function formatDuration(ms) {
   if (ms <= 0) return '0s';
@@ -69,7 +108,7 @@ export default function App() {
   const [authBusy, setAuthBusy] = useState(false);
 
   // App Navigation & UI State
-  const [activeTab, setActiveTab] = useState('feed'); // 'feed' | 'post' | 'saved' | 'profile'
+  const [activeTab, setActiveTab] = useState('feed'); // 'feed' | 'post' | 'saved' | 'profile' | 'faq'
   const [platformFilter, setPlatformFilter] = useState('All');
   const [now, setNow] = useState(Date.now());
   const [toast, setToast] = useState(null);
@@ -518,9 +557,25 @@ export default function App() {
     localStorage.setItem(`pulsedrop_last_engage_${userId}`, String(ts));
   };
 
-  // Open WhatsApp (unlimited clicks per post, 5-minute global cooldown between engagements)
+  // Open WhatsApp (max 20 outbound clicks per 20 hours, 5-minute global cooldown between engagements)
   const handleWhatsAppClick = async (post) => {
     if (!profile) return;
+
+    const recentOutboundCount = interactions.filter(
+      (i) =>
+        i.clicker_id === profile.id &&
+        i.author_id !== profile.id &&
+        i.created_at &&
+        new Date(i.created_at).getTime() > now - ENGAGEMENT_WINDOW_MS
+    ).length;
+
+    if (post.author_id !== profile.id && recentOutboundCount >= MAX_ENGAGEMENTS_20H) {
+      showToast(
+        '20/20 engagement limit reached for the last 20 hours to protect your WhatsApp from spam blocks.',
+        'error'
+      );
+      return;
+    }
 
     const remainingCooldown = Math.max(0, lastEngagementAt + ENGAGEMENT_COOLDOWN_MS - now);
     if (post.author_id !== profile.id && remainingCooldown > 0) {
@@ -817,19 +872,33 @@ export default function App() {
     lastEngagementAt + ENGAGEMENT_COOLDOWN_MS - now
   );
 
+  // 20-hour rolling outbound engagement count (protects users from WhatsApp spam blocks)
+  const engagementsInLast20h = interactions.filter(
+    (i) =>
+      i.clicker_id === profile.id &&
+      i.author_id !== profile.id &&
+      i.created_at &&
+      new Date(i.created_at).getTime() > now - ENGAGEMENT_WINDOW_MS
+  ).length;
+  const reached20hEngagementLimit = engagementsInLast20h >= MAX_ENGAGEMENTS_20H;
+
   // Filter posts: platform match + automatically hide posts older than 20 hours
   const activePosts = posts.filter((p) => {
     const createdAtMs = new Date(p.created_at).getTime();
     return createdAtMs + POST_MAX_AGE_MS > now;
   });
 
+  const activePostIds = new Set(activePosts.map((p) => p.id));
+
   const filteredPosts = activePosts.filter(
     (p) => platformFilter === 'All' || p.platform === platformFilter
   );
 
   const savedPosts = activePosts.filter((p) => bookmarkedIds.has(p.id));
+
+  // Only count pending follow-back verifications for posts that are still live (not expired)
   const pendingVerificationsCount = interactions.filter(
-    (i) => i.clicker_id === profile.id && i.status === 'pending'
+    (i) => i.clicker_id === profile.id && i.status === 'pending' && activePostIds.has(i.post_id)
   ).length;
 
   const inviteUrl = `${window.location.origin}/?ref=${profile.referral_code}`;
@@ -854,6 +923,18 @@ export default function App() {
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
               <span className="font-semibold text-emerald-300">{getTrustScore(profile)}%</span>
             </div>
+            <button
+              onClick={() => setActiveTab(activeTab === 'faq' ? 'feed' : 'faq')}
+              title="FAQ / Help"
+              aria-label="FAQ"
+              className={`p-2 rounded-lg border transition ${
+                activeTab === 'faq'
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                  : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+              }`}
+            >
+              <HelpCircle className="w-4 h-4" />
+            </button>
             <button
               onClick={() => loadAllData(profile.id)}
               title="Refresh Feed"
@@ -890,12 +971,22 @@ export default function App() {
         {/* TAB 1: LIVE FEED */}
         {activeTab === 'feed' && (
           <div>
+            {/* 20-Engagement / 20h Limit Banner */}
+            {reached20hEngagementLimit && (
+              <div className="mb-3 px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-center justify-between text-xs text-rose-200">
+                <span className="flex items-center gap-1.5 font-medium">
+                  <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                  20/20 clicks reached (20h WhatsApp safety limit)
+                </span>
+              </div>
+            )}
+
             {/* 5-Minute Engagement Cooldown Banner */}
-            {engagementCooldownRemainingMs > 0 && (
+            {engagementCooldownRemainingMs > 0 && !reached20hEngagementLimit && (
               <div className="mb-3 px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between text-xs text-amber-200">
                 <span className="flex items-center gap-1.5 font-medium">
                   <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  Engagement cooldown active
+                  Engagement cooldown ({engagementsInLast20h}/{MAX_ENGAGEMENTS_20H} in 20h)
                 </span>
                 <span className="font-mono font-bold text-amber-300">
                   {formatDuration(engagementCooldownRemainingMs)}
@@ -1012,6 +1103,14 @@ export default function App() {
                           <span className="px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-semibold">
                             {myInteraction.status === 'verified' ? 'Verified ✓' : 'Clicked (Check Saved)'}
                           </span>
+                        ) : reached20hEngagementLimit ? (
+                          <button
+                            disabled
+                            className="px-3 py-2 rounded-xl bg-slate-800 text-rose-300 text-xs font-semibold flex items-center gap-1.5 cursor-not-allowed"
+                          >
+                            <Lock className="w-3.5 h-3.5" />
+                            20/20 Limit Reached
+                          </button>
                         ) : engagementCooldownRemainingMs > 0 ? (
                           <button
                             disabled
@@ -1270,6 +1369,14 @@ export default function App() {
                       <div className="py-2 px-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-semibold text-center">
                         Verified Exchange ✓
                       </div>
+                    ) : reached20hEngagementLimit ? (
+                      <button
+                        disabled
+                        className="w-full py-2.5 rounded-xl bg-slate-800 text-rose-300 font-semibold text-xs flex items-center justify-center gap-1.5 cursor-not-allowed"
+                      >
+                        <Lock className="w-3.5 h-3.5" />
+                        20/20 Limit Reached (20h)
+                      </button>
                     ) : engagementCooldownRemainingMs > 0 ? (
                       <button
                         disabled
@@ -1389,6 +1496,37 @@ export default function App() {
             </button>
           </div>
         )}
+
+        {/* TAB 5: FAQ */}
+        {activeTab === 'faq' && (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between bg-slate-900/70 border border-slate-800 rounded-2xl p-4">
+              <div>
+                <h2 className="text-sm font-bold text-white">Frequently Asked Questions</h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Quick answers on how PulseDrop keeps your growth safe.
+                </p>
+              </div>
+              <button
+                onClick={() => setActiveTab('feed')}
+                className="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs font-semibold text-slate-300 hover:text-white flex items-center gap-1"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Back
+              </button>
+            </div>
+
+            {FAQ_ITEMS.map((item, idx) => (
+              <div
+                key={idx}
+                className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-1.5"
+              >
+                <h3 className="text-xs font-bold text-emerald-400">{item.q}</h3>
+                <p className="text-xs text-slate-300 leading-relaxed">{item.a}</p>
+              </div>
+            ))}
+          </div>
+        )}
       </main>
 
       {/* Bottom Navigation Bar */}
@@ -1443,3 +1581,4 @@ export default function App() {
     </div>
   );
 }
+
